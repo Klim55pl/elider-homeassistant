@@ -1,0 +1,36 @@
+﻿eLider sniffer. Komendy: d | t | p | w | l<sekundy> | h<predkosc> | b<predkosc> | e | s | i
+Zrzut sprzetowy przy 115200 8O1 (bajt z bledem parzystosci/ramki oznaczony !)
+Dekoder: wypisuje zmiany wartosci, t = tabela, s = stop
+[564] 70 = 613  (61.3)
+[570] 6F = 397  (39.7)
+[578] 63 = 535  (53.5)
+[581] 3F = 630  (63.0)  NOWE
+[581] B5 = 630  (63.0)  NOWE
+[584] 70 = 614  (61.4)
+[597] B9 = 1  (0.1)
+[597] AC = 300  (30.0)
+[599] 63 = 536  (53.6)
+[599] B9 = 0  (0.0)
+[600] 6F = 398  (39.8)
+[603] 60 = 10  (1.0)
+[612] AC = 250  (25.0)
+[629] 63 = 537  (53.7)
+[629] 70 = 613  (61.3)
+[663] B9 = 1  (0.1)
+[663] AC = 300  (30.0)
+[663] 60 = 11  (1.1)
+[665] B9 = 0  (0.0)
+[671] 63 = 538  (53.8)
+[678] AC = 250  (25.0)
+Aktualne wartosci (ID = surowa / ??10, sekund temu):
+  3F = 630  (63.0)  97s
+  60 = 11  (1.1)  15s
+  63 = 538  (53.8)  7s
+  6F = 398  (39.8)  78s
+  70 = 613  (61.3)  50s
+  AC = 250  (25.0)  1s
+  B5 = 630  (63.0)  97s
+  B9 = 0  (0.0)  14s
+Ramek dobrych: 1388, niepasujacych: 2
+Stop
+

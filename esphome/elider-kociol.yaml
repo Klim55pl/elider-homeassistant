@@ -1,0 +1,491 @@
+# Galmet KWP 12 / Elster eLider -> Home Assistant. TYLKO ODBIÓR.
+# Wemos D1 mini (ESP8266). D7 (GPIO13) <- dzielnik z U3 (SN65176B) nóżka 1 (RO) w panelu.
+# UART0 jest przełączony (swap) na GPIO13/GPIO15 - na D8 (GPIO15) NIC nie podłączać, nic nie wysyłamy.
+# Ramka: EA×5 | 11 | LEN | 00 02 01 0B 61 | N | N×(ID, lo, hi) | CS, LEN = 5 + 3N, wartości int16 LE.
+# Sterownik wysyła rekord tylko przy ZMIANIE wartości - po restarcie część encji pojawi się przy pierwszej zmianie
+# (wszystko naraz wysyła np. "15. Panel zdalny").
+
+esp8266:
+  board: d1_mini
+  restore_from_flash: true   # 3 liczby, zapis tylko przy zmianie ustawień (rzadko)
+
+preferences:
+  flash_write_interval: 5min
+
+esphome:
+  name: elider-kociol
+  friendly_name: Kocioł
+  # po starcie: zapamiętane wartości do HA (-1 = jeszcze nieznane), zanim sterownik je przyśle
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          if (id(mem_zadana) >= 0) id(zadana_kotla).publish_state(id(mem_zadana) / 10.0f);
+          if (id(mem_zadana_cwu) >= 0) id(zadana_cwu).publish_state(id(mem_zadana_cwu) / 10.0f);
+          if (id(pompy) & 4) id(pompa_cwu).publish_state(id(pompy) & 1);
+          if (id(pompy) & 8) id(pompa_co).publish_state(id(pompy) & 2);
+          if (id(mem_korekcja) > -1000) id(korekcja_powietrza).publish_state(id(mem_korekcja));
+          if (id(mem_ust)[0] >= 0) id(max_moc).publish_state(id(mem_ust)[0]);
+          if (id(mem_ust)[1] >= 0) id(kalorycznosc).publish_state(id(mem_ust)[1] / 10.0f);
+          if (id(mem_pt)[0] >= 0) id(pt_0c).publish_state(id(mem_pt)[0]);
+          if (id(mem_pt)[1] >= 0) id(pt_0d).publish_state(id(mem_pt)[1] / 10.0f);
+          if (id(mem_pt)[2] >= 0) id(pt_1b).publish_state(id(mem_pt)[2]);
+          if (id(mem_pt)[3] >= 0) id(pt_1c).publish_state(id(mem_pt)[3]);
+
+logger:
+  baud_rate: 0          # UART0 zajęty przez magistralę
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none   # bez usypiania radia - stabilniejsze połączenie
+  ap:
+    ssid: "Kociol-Fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+uart:
+  id: bus
+  rx_pin: GPIO13          # bez tx_pin - ESPHome nie ma czym nadawać
+  baud_rate: 115200
+  data_bits: 8
+  parity: ODD
+  stop_bits: 1
+  rx_buffer_size: 1024
+
+globals:
+  - id: frames_ok
+    type: uint32_t
+    initial_value: '0'
+  - id: frames_bad       # ramki odrzucone przez CRC
+    type: uint32_t
+    initial_value: '0'
+  - id: last_frame_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: tryb_b8          # B8: 1 = podtrzymanie, 0 = praca; -1 = nieznany
+    type: int
+    initial_value: '-1'
+    restore_value: true
+  # Zapamiętane zadane (sterownik wysyła je tylko przy zmianie) - przywracane po restarcie Wemosa.
+  - id: faza_b6          # B6: 4 wygaszanie, 5 rozpalanie-podawanie, 6 rozpalanie-dmuchawa, 7 normalna praca; -1 = nieznana
+    type: int
+    initial_value: '-1'
+    restore_value: true
+  # Zegar sterownika: minuta (60), godzina (61), dzień (BF), miesiąc (BE), rok (BD). Data zapamiętywana -
+  # sterownik wysyła ją tylko przy zmianie (zmiana dnia / ustawienie zegara).
+  - id: clk              # [0] minuta, [1] godzina - tylko w RAM (zmienia się co minutę, flash by się zużył)
+    type: std::array<int16_t, 2>
+    initial_value: '{-1, -1}'
+  - id: clk_date         # dzień, miesiąc, rok - we flashu (zmiana raz na dobę)
+    type: std::array<int16_t, 3>
+    initial_value: '{0, 0, 0}'
+    restore_value: true
+  - id: pompy            # bit0 = pompa CWU (76), bit1 = pompa CO (77), bity 2/3 = stan znany
+    type: uint8_t
+    initial_value: '0'
+    restore_value: true
+  - id: mem_zadana
+    type: int
+    initial_value: '-1'
+    restore_value: true
+  - id: mem_zadana_cwu
+    type: int
+    initial_value: '-1'
+    restore_value: true
+  - id: mem_pt           # podtrzymanie: 0C przerwa, 0D podawanie ×0,1 s, 1B nadmuch s, 1C nadmuch %
+    type: std::array<int16_t, 4>
+    initial_value: '{-1, -1, -1, -1}'
+    restore_value: true
+  - id: mem_ust          # [0] 21 maks. moc %, [1] 78 kaloryczność ×0,1 kWh/kg
+    type: std::array<int16_t, 2>
+    initial_value: '{-1, -1}'
+    restore_value: true
+  - id: mem_korekcja     # 44: korekcja powietrza % (-1000 = nieznana)
+    type: int
+    initial_value: '-1000'
+    restore_value: true
+
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          // Parser strumieniowy: szuka EA EA EA 11, potem LEN i reszty ramki.
+          static uint8_t buf[200];
+          static uint8_t pos = 0;
+          static uint8_t ea = 0;
+          static bool in = false;
+          static float last[256];
+          static bool have[256];
+          uint8_t c;
+          while (id(bus).available()) {
+            id(bus).read_byte(&c);
+            if (!in) {
+              if (c == 0xEA) { if (ea < 10) ea++; continue; }
+              if (c == 0x11 && ea >= 3) { in = true; pos = 0; }
+              ea = 0;
+              continue;
+            }
+            buf[pos++] = c;               // buf[0] = LEN, buf[1..5] = 00 02 01 0B 61, buf[6] = N
+            if (pos == 1 && (c < 5 || (c - 5) % 3 != 0 || c > 5 + 3 * 60)) { in = false; continue; }
+            if (pos < 7) continue;
+            uint8_t len = buf[0], n = buf[6];
+            if (len != 5 + 3 * n) { in = false; continue; }
+            if (pos < 7 + 3 * n + 1) { if (pos >= sizeof(buf)) in = false; continue; }   // + CS
+            in = false;
+            // CS = CRC-8/MAXIM (0x31 odbity = 0x8C, init 0) z buf[1] .. buf[6 + 3n] (bez EA, 0x11, LEN).
+            uint8_t crc = 0;
+            for (uint8_t k = 1; k <= 6 + 3 * n; k++) {
+              crc ^= buf[k];
+              for (uint8_t b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0x8C : crc >> 1;
+            }
+            if (crc != buf[7 + 3 * n]) {
+              id(frames_bad)++;
+              ESP_LOGW("elider", "Zła suma CRC: %02X zamiast %02X (N=%u) - ramka odrzucona", buf[7 + 3 * n], crc, n);
+              continue;
+            }
+            id(frames_ok)++;
+            id(last_frame_ms) = millis();
+            for (uint8_t i = 0; i < n; i++) {
+              uint8_t rid = buf[7 + 3 * i];
+              int16_t raw = (int16_t)(buf[8 + 3 * i] | (buf[9 + 3 * i] << 8));
+              float v = raw;
+              if (have[rid] && last[rid] == v) continue;
+              have[rid] = true; last[rid] = v;
+              switch (rid) {
+                case 0x70: id(temp_kotla).publish_state(v / 10.0f); break;
+                case 0x63: id(temp_cwu).publish_state(v / 10.0f); break;
+                case 0x6F: id(temp_slimaka).publish_state(v / 10.0f); break;
+                case 0x3F: id(zadana_kotla).publish_state(v / 10.0f); id(mem_zadana) = raw; break;
+                case 0xB5: id(zadana_kotla_b5).publish_state(v / 10.0f); break;   // aktualna (np. 75 przy grzaniu CWU)
+                case 0xAC: id(dmuchawa).publish_state(v / 10.0f); break;
+                case 0xB9: id(podajnik).publish_state(raw != 0); break;
+                case 0x60: id(zegar_min).publish_state(v); id(clk)[0] = raw; id(zegar).update(); break;
+                case 0x61: id(clk)[1] = raw; id(zegar).update(); break;
+                case 0xBF: id(clk_date)[0] = raw; id(zegar).update(); break;
+                case 0xBE: id(clk_date)[1] = raw; id(zegar).update(); break;
+                case 0xBD: id(clk_date)[2] = raw; id(zegar).update(); break;
+                case 0xAD: id(id_ad).publish_state(v / 10.0f); break;
+                case 0xAE: id(id_ae).publish_state(v / 10.0f); break;
+                case 0xAF: id(id_af).publish_state(v / 10.0f); break;
+                case 0xB0: id(id_b0).publish_state(v / 10.0f); break;
+                case 0xB1: id(id_b1).publish_state(v / 10.0f); break;
+                case 0x21: id(max_moc).publish_state(v); id(mem_ust)[0] = raw; break;
+                case 0x04: id(zadana_cwu).publish_state(v / 10.0f); id(mem_zadana_cwu) = raw; break;
+                case 0xB8: id(tryb_b8) = raw; id(stan).update(); break;
+                case 0xB6: id(faza_b6) = raw; id(stan).update(); break;
+                case 0x4C: id(wydajnosc).publish_state(v / 10.0f); break;
+                case 0x76: id(pompy) = (id(pompy) & ~1) | 4 | (raw ? 1 : 0); id(pompa_cwu).publish_state(raw != 0); break;
+                case 0x77: id(pompy) = (id(pompy) & ~2) | 8 | (raw ? 2 : 0); id(pompa_co).publish_state(raw != 0); break;
+                case 0x05: id(histereza_cwu).publish_state(v / 10.0f); break;
+                case 0xBB: id(klapa_zasobnika).publish_state(raw != 0); break;
+                case 0xB2: id(id_b2).publish_state(v / 10.0f); break;      // średnie spalanie 24 h ×0,1 kg
+                case 0x44: id(korekcja_powietrza).publish_state(v); id(mem_korekcja) = raw; break;   // %
+                case 0xB3: id(id_b3).publish_state(v); break;
+                case 0xB4: id(id_b4).publish_state(v); break;
+                case 0x06: id(tryb_cwu).publish_state(raw == 0 ? "Zima (CO+CWU)" : raw == 1 ? "Priorytet CWU" : raw == 2 ? "Lato (tylko CWU)" : to_string(raw)); break;
+                case 0x0C: id(pt_0c).publish_state(v); id(mem_pt)[0] = raw; break;           // przerwa min
+                case 0x0D: id(pt_0d).publish_state(v / 10.0f); id(mem_pt)[1] = raw; break;   // podawanie ×0,1 s
+                case 0x1B: id(pt_1b).publish_state(v); id(mem_pt)[2] = raw; break;           // nadmuch s
+                case 0x1C: id(pt_1c).publish_state(v); id(mem_pt)[3] = raw; break;           // nadmuch %
+                case 0x78: id(kalorycznosc).publish_state(v / 10.0f); id(mem_ust)[1] = raw; break;
+                default: break;
+              }
+              char t[48];
+              snprintf(t, sizeof(t), "%02X = %d", rid, raw);
+              id(ostatnia_zmiana).publish_state(t);
+              ESP_LOGI("elider", "ID %02X = %d", rid, raw);
+            }
+          }
+
+sensor:
+  - platform: template
+    id: temp_kotla
+    name: "Temperatura kotła"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: temp_cwu
+    name: "Temperatura CWU"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: temp_slimaka
+    name: "Temperatura rury ślimaka"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: zadana_kotla
+    name: "Zadana temperatura kotła"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: zadana_kotla_b5
+    name: "Zadana kotła aktualna"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: dmuchawa
+    name: "Dmuchawa"
+    unit_of_measurement: "%"
+    icon: mdi:fan
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+  - platform: template
+    id: zegar_min
+    name: "Zegar sterownika (minuta)"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_ad
+    name: "eLider AD"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_ae
+    name: "Moc chwilowa"
+    unit_of_measurement: "kW"
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: id_af            # bieżąca moc (modulacja) ×0,1 %, do maks. mocy (21)
+    name: "Moc kotła"
+    unit_of_measurement: "%"
+    icon: mdi:fire-circle
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: id_b0
+    name: "Czas podawania"
+    unit_of_measurement: "s"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_b1
+    name: "Przerwa w podawaniu"
+    unit_of_measurement: "s"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: zadana_cwu
+    name: "Zadana temperatura CWU"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 0
+    update_interval: never
+  # Parametry podtrzymania (potwierdzone zmianą na panelu)
+  - platform: template
+    id: pt_0c
+    name: "Podtrzymanie przerwa"
+    unit_of_measurement: "min"
+    icon: mdi:timer-pause-outline
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: pt_0d
+    name: "Podtrzymanie czas podawania"
+    unit_of_measurement: "s"
+    icon: mdi:screw-lag
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: pt_1b
+    name: "Podtrzymanie czas nadmuchu"
+    unit_of_measurement: "s"
+    icon: mdi:fan-clock
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: pt_1c
+    name: "Podtrzymanie moc nadmuchu"
+    unit_of_measurement: "%"
+    icon: mdi:fan
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: histereza_cwu
+    name: "Histereza CWU"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_b2            # = panel "średnie spalanie 24 h"; sterownik wysyła co ~1 h przy zmianie
+    name: "Spalanie 24 h (sterownik)"
+    unit_of_measurement: "kg"
+    icon: mdi:fire
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: korekcja_powietrza
+    name: "Korekcja powietrza"
+    unit_of_measurement: "%"
+    icon: mdi:fan-plus
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_b3
+    name: "eLider B3"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: id_b4
+    name: "eLider B4"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: wydajnosc
+    name: "Wydajność podajnika"
+    unit_of_measurement: "kg/h"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: max_moc
+    name: "Maksymalna moc kotła"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: kalorycznosc
+    name: "Kaloryczność opału"
+    unit_of_measurement: "kWh/kg"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    name: "Ramki z magistrali"
+    lambda: 'return id(frames_ok);'
+    update_interval: 60s
+    accuracy_decimals: 0
+    state_class: total_increasing
+    entity_category: diagnostic
+  - platform: template
+    name: "Ramki odrzucone (CRC)"
+    lambda: 'return id(frames_bad);'
+    update_interval: 60s
+    accuracy_decimals: 0
+    state_class: total_increasing
+    icon: mdi:alert-circle-check-outline
+    entity_category: diagnostic
+  - platform: wifi_signal
+    name: "Sygnał Wi-Fi"
+    update_interval: 60s
+  - platform: uptime
+    name: "Czas pracy"
+    update_interval: 300s
+
+binary_sensor:
+  # BB: czujnik otwarcia pokrywy zasobnika (1 = otwarta), potwierdzone 2026-12-09.
+  - platform: template
+    id: klapa_zasobnika
+    name: "Klapa zasobnika"
+    device_class: opening
+  - platform: template
+    id: pompa_cwu
+    name: "Pompa CWU"
+    icon: mdi:pump
+  - platform: template
+    id: pompa_co
+    name: "Pompa CO"
+    icon: mdi:pump
+  - platform: template
+    id: podajnik
+    name: "Podajnik"
+    icon: mdi:screw-lag
+  - platform: template
+    name: "Magistrala kotła"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: 'return id(last_frame_ms) != 0 && millis() - id(last_frame_ms) < 5000;'
+
+text_sensor:
+  - platform: template
+    id: zegar
+    name: "Data i godzina sterownika"
+    icon: mdi:clock-outline
+    entity_category: diagnostic
+    update_interval: never
+    lambda: |-
+      auto &c = id(clk);
+      auto &d = id(clk_date);
+      char b[24];
+      if (c[0] < 0) return {"—"};
+      char hh[4] = "--";
+      if (c[1] >= 0) snprintf(hh, sizeof(hh), "%02d", c[1]);
+      if (d[0] > 0 && d[1] > 0 && d[2] > 0)
+        snprintf(b, sizeof(b), "%04d-%02d-%02d %s:%02d", d[2], d[1], d[0], hh, c[0]);
+      else
+        snprintf(b, sizeof(b), "%s:%02d", hh, c[0]);
+      return {std::string(b)};
+  - platform: template
+    id: tryb_cwu
+    name: "Tryb pracy CWU"
+    icon: mdi:water-boiler
+    update_interval: never
+  # Stan pracy z B6 (faza) i B8 (podtrzymanie); gdy nieznane, zgadywany z dmuchawy.
+  - platform: template
+    id: stan
+    name: "Stan kotła"
+    icon: mdi:fire
+    update_interval: 10s
+    lambda: |-
+      if (id(last_frame_ms) == 0 || millis() - id(last_frame_ms) > 5000) return {"Brak danych"};
+      int b6 = id(faza_b6), b8 = id(tryb_b8);
+      if (b6 == 4) return {"Wygaszanie"};
+      if (b6 == 5 || b6 == 6) return {"Rozpalanie"};
+      // B6 = 7 to normalna praca po rozpaleniu; w niej B8 = 1 podtrzymanie, 0 praca.
+      if (b6 == 7 || b6 < 0) {
+        if (b8 == 1) return {"Podtrzymanie"};
+        if (b8 == 0) return {"Praca"};
+      }
+      if (b6 >= 0 && b6 != 7) return {"Stan " + to_string(b6)};
+      // B8 jeszcze nie przyszło (po restarcie) - zgadujemy z dmuchawy
+      if (isnan(id(dmuchawa).state)) return {"Czekam na dane"};
+      return {id(dmuchawa).state > 0 ? "Praca" : "Postój"};
+  - platform: template
+    id: ostatnia_zmiana
+    name: "Ostatnia zmiana (ID = wartość)"
+    entity_category: diagnostic
+    update_interval: never

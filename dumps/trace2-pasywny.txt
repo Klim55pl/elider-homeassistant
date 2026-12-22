@@ -1,0 +1,12 @@
+﻿[17:52:05] eLider sniffer. Komendy: p | w | l<sekundy> | b<predkosc> | e | s | i
+Czekam do 60 s na sygnal... teraz wybierz na panelu 15. Panel zdalny
+Pierwsze zbocze po 50872 ms (spoczynek: wysoko). Zapisuje 120 s...
+Zboczy: 8. Kolejne stany (H=wysoko, L=nisko) i czas trwania:
+L1003us H633us L1003us H60781ms L1003us H633us L1003us 
+Teraz linia: wysoko
+[17:52:14] Czekam do 60 s na sygnal... teraz wybierz na panelu 15. Panel zdalny
+Pierwsze zbocze po 81 ms (spoczynek: wysoko). Zapisuje 8 s...
+Zboczy: 4. Kolejne stany (H=wysoko, L=nisko) i czas trwania:
+L1004us H632us L1003us 
+Teraz linia: wysoko
+
