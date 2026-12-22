@@ -7,7 +7,7 @@
 
 esp8266:
   board: d1_mini
-  restore_from_flash: true   # 3 liczby, zapis tylko przy zmianie ustawień (rzadko)
+  restore_from_flash: true   # zapis tylko przy zmianie ustawień i stanów (rzadko)
 
 preferences:
   flash_write_interval: 5min
@@ -152,6 +152,12 @@ interval:
             if (crc != buf[7 + 3 * n]) {
               id(frames_bad)++;
               ESP_LOGW("elider", "Zła suma CRC: %02X zamiast %02X (N=%u) - ramka odrzucona", buf[7 + 3 * n], crc, n);
+              continue;
+            }
+            // Nagłówek był taki sam we wszystkich zebranych ramkach; inny typ ramki mógłby mieć inne znaczenie ID.
+            static const uint8_t HDR[5] = {0x00, 0x02, 0x01, 0x0B, 0x61};
+            if (memcmp(buf + 1, HDR, sizeof(HDR)) != 0) {
+              ESP_LOGW("elider", "Nieznany nagłówek %02X %02X %02X %02X %02X - ramka pominięta", buf[1], buf[2], buf[3], buf[4], buf[5]);
               continue;
             }
             id(frames_ok)++;
@@ -450,7 +456,7 @@ text_sensor:
     lambda: |-
       auto &c = id(clk);
       auto &d = id(clk_date);
-      char b[24];
+      char b[32];
       if (c[0] < 0) return {"—"};
       char hh[4] = "--";
       if (c[1] >= 0) snprintf(hh, sizeof(hh), "%02d", c[1]);

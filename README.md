@@ -2,9 +2,11 @@
 
 Rozpracowany protokół magistrali między sterownikiem kotła Elster eLider a jego panelem oraz gotowa konfiguracja ESPHome, która wystawia dane kotła w Home Assistant. **Tylko odczyt.**
 
-*English: reverse-engineered RS-485 bus protocol of the Elster eLider pellet/coal boiler controller (Galmet KWP 12), with a receive-only ESPHome decoder for Home Assistant. 115200 baud, CRC-8/MAXIM, frame format and register map below.*
+> Projekt hobbystyczny, zrobiony we współpracy z Claude AI (Anthropic): pomiary i testy na kotle wykonał człowiek, a w analizie protokołu, kodzie i dokumentacji pomagał Claude.
 
-Sprawdzone na jednym egzemplarzu: Galmet KWP 12, panel „eLider P v1.5/2017”. W innych wersjach numery rejestrów mogą się różnić. Projekt nie jest związany z firmami Galmet ani Elster.
+*English: a hobby project made in collaboration with Claude AI; reverse-engineered RS-485 bus protocol of the Elster eLider solid-fuel boiler controller (Galmet KWP 12), with a receive-only ESPHome decoder for Home Assistant. 115200 baud, CRC-8/MAXIM, frame format and register map below.*
+
+Sprawdzone na jednym egzemplarzu: Galmet KWP 12, panel „eLider P v1.5/2017”. W innych wersjach numery rejestrów mogą się różnić.
 
 ## Bezpieczeństwo
 
@@ -37,15 +39,57 @@ Sterownik wysyła wartość **tylko wtedy, gdy się zmieni**, więc część enc
 
 ## Protokół
 
-115200 bit/s, 8 bitów danych, dziewiąty bit zawsze 0. Odbiór w trybie 8O1 działa, ale bajty o parzystej liczbie jedynek zgłaszają błąd parzystości, który trzeba zignorować. Ramka przychodzi co ok. 280 ms, a panel odpowiada po ok. 3 ms (na RO tej odpowiedzi nie widać).
+### Warstwa fizyczna i UART
+
+Panel i sterownik rozmawiają po RS-485 w półdupleksie: jedna para przewodów, nadają na zmianę. Transceiver SN65176B w panelu zamienia to na zwykły UART w logice 5 V.
+
+| Parametr | Wartość |
+|---|---|
+| Prędkość | 115200 bit/s (bit trwa 8,68 µs) |
+| Stan spoczynkowy na RO | wysoki, bez inwersji |
+| Kolejność bitów | od najmłodszego (LSB) |
+| Znak | 1 bit startu + 8 danych + **dziewiąty bit równy 0** + 1 stopu = 11 bitów, ok. 95,5 µs |
+| Odstęp między ramkami | 248–301 ms, zwykle 286 ms |
+| Najkrótsza ramka (`N = 0`) | 14 bajtów, ok. 1,3 ms |
+
+**Dziewiąty bit.** To nie jest parzystość, bo nie zależy od danych. Widać to na przebiegu bajtu `EA` (binarnie `11101010`), zmierzonym bez udziału UART:
 
 ```
-EA EA EA EA EA | 11 | LEN | 00 02 01 0B 61 | N | N × (ID, lo, hi) | CRC
+czas [µs]   17       9    9    8    9    26         9          9
+poziom      L        H    L    H    L    H          L          H
+znaczenie   start+b0 b1   b2   b3   b4   b5 b6 b7   9. bit=0   stop
+```
+
+Drugie potwierdzenie daje odbiór w trybie 8O1. Błąd parzystości powinny wtedy zgłaszać dokładnie te bajty, które mają parzystą liczbę jedynek. W zrzutach zgadza się to dla 3416 z 3455 bajtów, a 33 z 39 wyjątków to bajt `00`. Taki format nazywa się „space parity” (8S1) albo 9N1 z dziewiątym bitem 0.
+
+**Jak ustawić odbiornik:**
+
+| Tryb | Wynik |
+|---|---|
+| 8N1 | nie działa: dziewiąty bit trafia w miejsce bitu stopu i odbiornik się rozjeżdża (z `EA EA EA…` robi się `D4 A9 A9…`) |
+| 8O1 | działa; flagę błędu parzystości trzeba **ignorować**, a bajt zachować (tak jest w tym projekcie) |
+| 8E1 | powinno działać tak samo, tylko błędy zgłoszą inne bajty (niesprawdzone) |
+| 8S1, np. `PARITY_SPACE` w pyserial | powinno odbierać bez błędów (niesprawdzone) |
+
+Poprawność danych sprawdza suma **CRC-8** na końcu ramki (opis niżej), a nie parzystość. Oznaczenia 8O1 czy 8S1 mówią tylko o formacie pojedynczego znaku.
+
+**ESP8266.** Programowy UART gubi bity przy 115200, dlatego używany jest sprzętowy UART0 przełączony (`swap`) na GPIO13 (D7). Skutki:
+
+- port USB nie pokazuje wtedy logów, stąd `logger: baud_rate: 0`; logi są dostępne przez Wi-Fi,
+- `swap` dotyczy też nadajnika, który trafiłby na GPIO15 (D8). ESPHome robi to nawet bez `tx_pin`, więc D8 musi zostać wolny. Sniffer otwiera port w trybie samego odbioru,
+- parser działa co 20 ms. Przez ten czas przyjdzie najwyżej ok. 210 bajtów, a bufor ma 1024.
+
+**Odpowiedź panelu.** Po 3–6 ms od początku ramki linia RO jest w stanie niskim przez ok. 0,97 ms i UART widzi to jako bajt `00`. Najprawdopodobniej panel wtedy nadaje i wyłącza swój odbiornik, a linię ściąga do masy dzielnik. Ten czas odpowiada ok. 10 bajtom. Żeby odczytać samą odpowiedź, trzeba by podsłuchać linię DI (U3, nóżka 4) albo parę A/B osobnym odbiornikiem RS-485.
+
+### Format ramki
+
+```
+EA EA EA EA EA | 11 | LEN | 00 02 01 0B 61 | N | N × (ID, lo, hi) | CRC-8
 ```
 
 - `N` – liczba rekordów, `LEN = 5 + 3·N`; cała ramka ma `LEN + 9` bajtów. Najczęściej `N = 0`.
 - Wartość to int16, little-endian.
-- `CRC` – CRC-8/MAXIM (Dallas; wielomian 0x31, odbity 0x8C, init 0, xorout 0), liczone od bajtu po `LEN` do ostatniego rekordu. Preambuła, `11` i `LEN` nie wchodzą.
+- `CRC-8` – wariant CRC-8/MAXIM (Dallas; wielomian 0x31, odbity 0x8C, init 0, xorout 0), liczone od bajtu po `LEN` do ostatniego rekordu. Preambuła, `11` i `LEN` nie wchodzą.
 
 Przykład: `EA EA EA EA EA 11 05 00 02 01 0B 61 00 53`, czyli ramka bez rekordów z CRC `53`.
 
@@ -94,5 +138,15 @@ Uwaga do `B2`: u mnie sterownik zaniża spalanie około dwukrotnie względem fak
 - `sniffer/` – podsłuch przez Wi-Fi dla ESP8266 (Arduino): `h115200` zrzut HEX, `d` dekoder
 - `dumps/` – prawdziwe zrzuty z magistrali
 - `tools/decode.py` – dekoder zrzutów z kontrolą CRC: `python tools/decode.py dumps/u3-hw-60s.txt`
+
+## Licencja
+
+Kod, dokumentacja i zrzuty są na licencji [MIT](LICENSE): można ich używać i je zmieniać, z zachowaniem informacji o autorze, bez żadnej gwarancji.
+
+Repozytorium nie zawiera cudzego kodu ani firmware'u kotła. Przy kompilacji pobierane są osobne projekty z własnymi licencjami, m.in. [ESPHome](https://github.com/esphome/esphome/blob/dev/LICENSE) (MIT, a część C++ GPLv3) i [rdzeń Arduino dla ESP8266](https://github.com/esp8266/Arduino/blob/master/LICENSE) (LGPL 2.1). Jeśli rozpowszechniasz gotowy plik `.bin`, obowiązują cię także ich warunki.
+
+Galmet, Elster, eLider, Home Assistant, ESPHome i Claude to nazwy należące do ich właścicieli. Projekt jest niezależny i niepowiązany z tymi firmami. Protokół opisano na podstawie obserwacji własnego urządzenia, żeby połączyć je z Home Assistant.
+
+## Współpraca
 
 Masz inną wersję eLidera albo znasz brakujące rejestry? Załóż issue.

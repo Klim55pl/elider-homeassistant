@@ -54,8 +54,8 @@ uint8_t parMode = 2;                      // 0 = 8N1, 1 = 8E1, 2 = 8O1 (eLider: 
 const char* PAR_NAME[] = {"8N1", "8E1", "8O1"};
 uint32_t hwErrors = 0;
 uint32_t baud = 0, gapUs = 0, lastByteUs = 0, lastFrameMs = 0;
-uint8_t frame[128];
-bool frameErr[128];
+uint8_t frame[200];                       // najdłuższa możliwa ramka: N = 60 -> 194 bajty
+bool frameErr[200];
 uint8_t frameLen = 0;
 String cmdSerial, cmdNet, lineBuf;
 
@@ -169,7 +169,7 @@ void stopDump() {
 }
 
 // h<baud>: zrzut sprzętowym UART0 przełączonym (Serial.swap) na GPIO13 = D7. Pewny przy 115200.
-// TX UART0 trafia wtedy na D8 (GPIO15) - nic tam nie podłączamy, a program i tak nic nie wysyła.
+// Tylko odbiór (SERIAL_RX_ONLY). Na D8 (GPIO15, tam trafiałby TX) i tak nic nie podłączamy.
 void startHw(uint32_t b) {
   stopDump();
   if (b < 300) { out("Podaj predkosc, np. h115200\n"); return; }
@@ -182,8 +182,8 @@ void startHw(uint32_t b) {
   Serial.end();
   Serial.setRxBufferSize(4096);
   SerialConfig cfg = parMode == 1 ? SERIAL_8E1 : parMode == 2 ? SERIAL_8O1 : SERIAL_8N1;
-  Serial.begin(baud, cfg);
-  Serial.swap();                             // RX = GPIO13 (D7), TX = GPIO15 (D8, niepodłączony)
+  Serial.begin(baud, cfg, SERIAL_RX_ONLY);   // nadajnik wyłączony
+  Serial.swap();                             // RX = GPIO13 (D7)
   while (Serial.available()) Serial.read();
   hwDump = true; hwErrors = 0; frameLen = 0; lastByteUs = micros(); lastFrameMs = millis();
 }
@@ -240,7 +240,17 @@ void printTable() {
   outf("Ramek dobrych: %lu, niepasujacych: %lu\n", (unsigned long)framesOk, (unsigned long)framesBad);
 }
 
-// true = ramka rozpoznana (wypisuje tylko zmiany wartości)
+// CRC-8/MAXIM (Dallas 1-Wire): 0x31 odbity = 0x8C, init 0, bez xorout
+uint8_t crc8(const uint8_t* d, uint8_t len) {
+  uint8_t crc = 0;
+  while (len--) {
+    crc ^= *d++;
+    for (uint8_t b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0x8C : crc >> 1;
+  }
+  return crc;
+}
+
+// true = ramka rozpoznana, CRC się zgadza (wypisuje tylko zmiany wartości)
 bool decodeFrame() {
   uint8_t p = 0;
   while (p < frameLen && frame[p] == 0xEA) p++;
@@ -248,6 +258,7 @@ bool decodeFrame() {
   uint8_t len = frame[p + 1];
   uint8_t n = frame[p + 7];
   if (len != 5 + 3 * n || p + 8 + 3 * n + 1 > frameLen) return false;
+  if (crc8(frame + p + 2, 6 + 3 * n) != frame[p + 8 + 3 * n]) return false;
   uint8_t r = p + 8;
   for (uint8_t i = 0; i < n; i++, r += 3) {
     uint8_t id = frame[r];
