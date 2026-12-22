@@ -14,12 +14,13 @@ eLider to regulator PID polskiej firmy ZPUE ELSTER z Obłaczkowa koło Wrześni,
 
 | Sterownik ELSTER | Czy protokół może być podobny |
 |---|---|
-| eLider w kotle Galmet KWP 12 | **sprawdzone**, opis w tym repozytorium |
-| Lider PID Dynamic, np. w kotłach Zębiec | bardzo możliwe, to ta sama rodzina |
-| Lider Kolor, Lider Mono, Lider Pellets | możliwe; wersje na pellet mają inne parametry, więc rejestry mogą się różnić |
-| Expert PID Dynamic, np. [4D w kotłach Galmet](https://sklep.galmet.com.pl/produkt/regulatora_temp_expert_pid_dynamic_4d_bez_okablowania-317), Luksus Eko PID | nie wiadomo; ten sam producent i podobne funkcje, ale inny panel (przyciski zamiast ekranu dotykowego) |
+| eLider z przyciskami po bokach wyświetlacza (Galmet KWP 12, panel „eLider P v1.5/2017”) | **sprawdzone**, opis w tym repozytorium |
+| Lider PID Dynamic, np. w kotłach Zębiec | bardzo możliwe: ta sama rodzina, w instrukcji taki sam układ przycisków |
+| Expert PID Dynamic, np. [4D w kotłach Galmet](https://sklep.galmet.com.pl/produkt/regulatora_temp_expert_pid_dynamic_4d_bez_okablowania-317) | możliwe: ten sam producent, bardzo podobny panel i obsługa |
+| eLider z [kolorowym ekranem dotykowym](https://sklep.galmet.com.pl/produkt/regulator_kotla_elider_z_dotykowym_wyswietlaczem-621) | nie wiadomo: mimo tej samej nazwy to inny panel, możliwe że z inną płytą |
+| Lider Kolor, Lider Mono, Lider Pellets, Luksus Eko PID | nie wiadomo; wersje na pellet mają też inne parametry, więc rejestry mogą się różnić |
 
-Poza pierwszym wierszem to przypuszczenia na podstawie instrukcji, a nie pomiarów. Najprościej sprawdzić to snifferem w trybie tylko do odbioru: jeśli przy 115200 widać `EA EA EA EA EA 11` i zgadza się CRC-8, format ramki jest ten sam. Znaczenie każdego rejestru porównaj potem z ekranem kotła. Jeśli sprawdzisz inny model, daj znać w issue, także gdy nie działa.
+Poza pierwszym wierszem to przypuszczenia na podstawie instrukcji i zdjęć, a nie pomiarów. Sama nazwa nie wystarczy, porównaj też oznaczenie na płycie panelu. Najprościej sprawdzić to snifferem w trybie tylko do odbioru: jeśli przy 115200 widać `EA EA EA EA EA 11` i zgadza się CRC-8, format ramki jest ten sam. Znaczenie każdego rejestru porównaj potem z ekranem kotła. Jeśli sprawdzisz inny model, daj znać w issue, także gdy nie działa.
 
 ## Bezpieczeństwo
 
