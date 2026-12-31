@@ -39,6 +39,10 @@ U3 nóżka 1 (RO, 5 V) ──[ 1 kΩ ]──┬──► D7 (GPIO13), Wemos D1 m
 GND panelu (np. JP7 GND) ────────┴──► GND
 ```
 
+![Panel eLider P v1.5/2017 od tyłu: masa na JP7 GND, dane na nóżce 1 układu U3, dzielnik 1 kΩ / 2 kΩ przed ESP](docs/panel-gdzie-lutowac.jpg)
+
+Nóżka 1 jest po stronie paska na obudowie U3. Tuż obok jest pole C34 „+” z napięciem 5 V, uważaj, żeby ich nie zewrzeć.
+
 Zanim wepniesz D7, zmierz napięcie za dzielnikiem: ma być około 3,3 V. **D8 (GPIO15) zostaw niepodłączony**, bo po przełączeniu UART0 trafia tam jego TX.
 
 Sprawdzone miejsca, w których danych nie ma: zaciski „PANEL POKOJOWY” (tylko krótki impuls co ok. 61 s) i złącze JP7 (cisza).
@@ -159,6 +163,7 @@ Encja „Ostatnia zmiana (ID = wartość)” pokazuje tylko ID, których konfigu
 ## Zawartość
 
 - `esphome/` – konfiguracja docelowa
+- `docs/` – zdjęcie panelu z miejscami lutowania
 - `sniffer/` – podsłuch przez Wi-Fi dla ESP8266 (Arduino): `h115200` zrzut HEX, `d` dekoder
 - `dumps/` – prawdziwe zrzuty z magistrali
 - `tools/decode.py` – dekoder zrzutów z kontrolą CRC: `python tools/decode.py dumps/u3-hw-60s.txt`
@@ -167,6 +172,7 @@ Encja „Ostatnia zmiana (ID = wartość)” pokazuje tylko ID, których konfigu
 
 **2026-12-31**
 
+- Zdjęcie panelu z opisem, gdzie się wlutować.
 - Nowe rejestry `48`, `49` i `4B` (zabezpieczenie ślimaka) i ich encje.
 - „Ostatnia zmiana” pokazuje tylko nieznane ID, kilka naraz, najwyżej co 10 s. Wcześniej zmiany z tej samej chwili się nadpisywały.
 - Nowe encje: „Ramki pominięte (inna budowa)” i „Pominięta ramka”.
