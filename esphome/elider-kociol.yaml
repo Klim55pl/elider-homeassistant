@@ -31,6 +31,9 @@ esphome:
           if (id(mem_pt)[1] >= 0) id(pt_0d).publish_state(id(mem_pt)[1] / 10.0f);
           if (id(mem_pt)[2] >= 0) id(pt_1b).publish_state(id(mem_pt)[2]);
           if (id(mem_pt)[3] >= 0) id(pt_1c).publish_state(id(mem_pt)[3]);
+          if (id(mem_sl)[0] >= 0) id(sl_48).publish_state(id(mem_sl)[0] / 10.0f);
+          if (id(mem_sl)[1] >= 0) id(sl_49).publish_state(id(mem_sl)[1]);
+          if (id(mem_sl)[2] >= 0) id(sl_4b).publish_state(id(mem_sl)[2] / 10.0f);
 
 logger:
   baud_rate: 0          # UART0 zajęty przez magistralę
@@ -68,6 +71,9 @@ globals:
     type: uint32_t
     initial_value: '0'
   - id: frames_bad       # ramki odrzucone przez CRC
+    type: uint32_t
+    initial_value: '0'
+  - id: frames_skip      # ramki o innej budowie niż zwykła (początek ostatniej: "Pominięta ramka")
     type: uint32_t
     initial_value: '0'
   - id: last_frame_ms
@@ -115,6 +121,11 @@ globals:
     type: int
     initial_value: '-1000'
     restore_value: true
+  # Nowe zapamiętywane wartości dopisywać na KOŃCU - ESP8266 układa je we flashu po kolei.
+  - id: mem_sl           # ślimak: 48 przegrzanie ×0,1 °C, 49 podawanie po przegrzaniu s, 4B pożar ×0,1 °C
+    type: std::array<int16_t, 3>
+    initial_value: '{-1, -1, -1}'
+    restore_value: true
 
 interval:
   - interval: 20ms
@@ -127,20 +138,38 @@ interval:
           static bool in = false;
           static float last[256];
           static bool have[256];
+          // Zmiany nieznanych ID - zbierane i wysyłane razem, najwyżej raz na 10 s (żadna nie ginie, baza HA nie puchnie).
+          static std::string nowe;
+          static uint32_t nowe_ms = 0;
+          // Początek pominiętej ramki (do 16 bajtów), do HA najwyżej raz na minutę.
+          static uint8_t sk[16];
+          static uint8_t skn = 0;
+          static bool cap = false;
+          static const char *sk_why = "";
+          static uint32_t cap_ms = 0, sk_ms = 0;
+          auto pomin = [&](const char *why, const uint8_t *d, uint8_t cnt) {
+            id(frames_skip)++;
+            if (cap) return;              // poprzednia jeszcze niewysłana - tylko licznik
+            cap = true; cap_ms = millis(); sk_why = why;
+            skn = cnt < sizeof(sk) ? cnt : sizeof(sk);
+            memcpy(sk, d, skn);
+          };
           uint8_t c;
           while (id(bus).available()) {
             id(bus).read_byte(&c);
             if (!in) {
+              if (cap && c != 0xEA && skn < sizeof(sk) && millis() - cap_ms < 50) sk[skn++] = c;   // dalszy ciąg pominiętej
               if (c == 0xEA) { if (ea < 10) ea++; continue; }
               if (c == 0x11 && ea >= 3) { in = true; pos = 0; }
+              else if (ea >= 3) pomin("typ", &c, 1);
               ea = 0;
               continue;
             }
             buf[pos++] = c;               // buf[0] = LEN, buf[1..5] = 00 02 01 0B 61, buf[6] = N
-            if (pos == 1 && (c < 5 || (c - 5) % 3 != 0 || c > 5 + 3 * 60)) { in = false; continue; }
+            if (pos == 1 && (c < 5 || (c - 5) % 3 != 0 || c > 5 + 3 * 60)) { in = false; pomin("LEN", buf, pos); continue; }
             if (pos < 7) continue;
             uint8_t len = buf[0], n = buf[6];
-            if (len != 5 + 3 * n) { in = false; continue; }
+            if (len != 5 + 3 * n) { in = false; pomin("N", buf, pos); continue; }
             if (pos < 7 + 3 * n + 1) { if (pos >= sizeof(buf)) in = false; continue; }   // + CS
             in = false;
             // CS = CRC-8/MAXIM (0x31 odbity = 0x8C, init 0) z buf[1] .. buf[6 + 3n] (bez EA, 0x11, LEN).
@@ -157,7 +186,7 @@ interval:
             // Nagłówek był taki sam we wszystkich zebranych ramkach; inny typ ramki mógłby mieć inne znaczenie ID.
             static const uint8_t HDR[5] = {0x00, 0x02, 0x01, 0x0B, 0x61};
             if (memcmp(buf + 1, HDR, sizeof(HDR)) != 0) {
-              ESP_LOGW("elider", "Nieznany nagłówek %02X %02X %02X %02X %02X - ramka pominięta", buf[1], buf[2], buf[3], buf[4], buf[5]);
+              pomin("nagłówek", buf, 8 + 3 * n);
               continue;
             }
             id(frames_ok)++;
@@ -204,14 +233,33 @@ interval:
                 case 0x0D: id(pt_0d).publish_state(v / 10.0f); id(mem_pt)[1] = raw; break;   // podawanie ×0,1 s
                 case 0x1B: id(pt_1b).publish_state(v); id(mem_pt)[2] = raw; break;           // nadmuch s
                 case 0x1C: id(pt_1c).publish_state(v); id(mem_pt)[3] = raw; break;           // nadmuch %
+                case 0x48: id(sl_48).publish_state(v / 10.0f); id(mem_sl)[0] = raw; break;   // próg przegrzania ślimaka
+                case 0x49: id(sl_49).publish_state(v); id(mem_sl)[1] = raw; break;           // podawanie po przegrzaniu s
+                case 0x4B: id(sl_4b).publish_state(v / 10.0f); id(mem_sl)[2] = raw; break;   // temperatura pożaru
                 case 0x78: id(kalorycznosc).publish_state(v / 10.0f); id(mem_ust)[1] = raw; break;
-                default: break;
+                default: {               // nieznane ID (np. 46, AB, 62)
+                  char t[24];
+                  snprintf(t, sizeof(t), "%s%02X = %d", nowe.empty() ? "" : "; ", rid, raw);
+                  if (nowe.size() < 200) nowe += t;
+                  else if (nowe.back() != '+') nowe += " +";   // za dużo naraz, reszta tylko w logu
+                  break;
+                }
               }
-              char t[48];
-              snprintf(t, sizeof(t), "%02X = %d", rid, raw);
-              id(ostatnia_zmiana).publish_state(t);
               ESP_LOGI("elider", "ID %02X = %d", rid, raw);
             }
+          }
+          uint32_t teraz = millis();
+          if (!nowe.empty() && (nowe_ms == 0 || teraz - nowe_ms >= 10000)) {
+            id(ostatnia_zmiana).publish_state(nowe);
+            nowe.clear(); nowe_ms = teraz;
+          }
+          if (cap && teraz - cap_ms >= 50 && (sk_ms == 0 || teraz - sk_ms >= 60000)) {
+            std::string h = std::string(sk_why) + ":";
+            char x[4];
+            for (uint8_t i = 0; i < skn; i++) { snprintf(x, sizeof(x), " %02X", sk[i]); h += x; }
+            ESP_LOGW("elider", "Pominięta ramka %s", h.c_str());
+            id(pominieta).publish_state(h);
+            cap = false; sk_ms = teraz;
           }
 
 sensor:
@@ -344,6 +392,31 @@ sensor:
     accuracy_decimals: 0
     update_interval: never
     entity_category: diagnostic
+  # Zabezpieczenie ślimaka (potwierdzone zmianą na panelu)
+  - platform: template
+    id: sl_48
+    name: "Ślimak temperatura przegrzania"
+    unit_of_measurement: "°C"
+    icon: mdi:thermometer-alert
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: sl_49
+    name: "Ślimak podawanie po przegrzaniu"
+    unit_of_measurement: "s"
+    icon: mdi:screw-lag
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+  - platform: template
+    id: sl_4b
+    name: "Ślimak temperatura pożaru"
+    unit_of_measurement: "°C"
+    icon: mdi:fire-alert
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
   - platform: template
     id: histereza_cwu
     name: "Histereza CWU"
@@ -369,7 +442,7 @@ sensor:
     entity_category: diagnostic
   - platform: template
     id: id_b3
-    name: "eLider B3"
+    name: "Czas podawania B3"   # B3 = część całkowita z 1,94 × czas podawania (B0) w s; to nie są sekundy
     accuracy_decimals: 0
     update_interval: never
     entity_category: diagnostic
@@ -414,6 +487,14 @@ sensor:
     accuracy_decimals: 0
     state_class: total_increasing
     icon: mdi:alert-circle-check-outline
+    entity_category: diagnostic
+  - platform: template
+    name: "Ramki pominięte (inna budowa)"
+    lambda: 'return id(frames_skip);'
+    update_interval: 60s
+    accuracy_decimals: 0
+    state_class: total_increasing
+    icon: mdi:help-circle-outline
     entity_category: diagnostic
   - platform: wifi_signal
     name: "Sygnał Wi-Fi"
@@ -492,6 +573,12 @@ text_sensor:
       return {id(dmuchawa).state > 0 ? "Praca" : "Postój"};
   - platform: template
     id: ostatnia_zmiana
-    name: "Ostatnia zmiana (ID = wartość)"
+    name: "Ostatnia zmiana (ID = wartość)"   # tylko nieznane ID; wszystkie zmiany są w logu ESP
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: pominieta
+    name: "Pominięta ramka"
+    icon: mdi:help-circle-outline
     entity_category: diagnostic
     update_interval: never

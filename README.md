@@ -142,9 +142,19 @@ Przykład: `EA EA EA EA EA 11 05 00 02 01 0B 61 00 53`, czyli ramka bez rekordó
 | `60` / `61` | zegar: minuta / godzina | 1 | potwierdzone |
 | `BF` / `BE` / `BD` | dzień / miesiąc / rok | 1 | potwierdzone |
 | `62` | dzień tygodnia | 1 | zakładane |
-| `46`, `B3` | nieznane | – | – |
+| `48` | ślimak: temperatura przegrzania | 0,1 °C | potwierdzone |
+| `49` | ślimak: czas podawania po przegrzaniu | 1 s | potwierdzone |
+| `4B` | ślimak: temperatura pożaru | 0,1 °C | potwierdzone |
+| `B3` | idzie za czasem podawania `B0`, może wielkość dawki | – | znaczenie nieznane |
+| `46` | nieznane | – | – |
+
+Uwaga do `B3`: podczas pracy to część całkowita z 1,94 × `B0` w sekundach (zgadza się w 98 % z 4873 próbek), poza pracą 0. Jeden wcześniejszy odczyt nie pasuje, więc mnożnik może zależeć od ustawień kotła.
 
 Uwaga do `B2`: u mnie sterownik zaniża spalanie około dwukrotnie względem faktycznie zasypanego opału.
+
+### Szukanie nieznanych rejestrów
+
+Encja „Ostatnia zmiana (ID = wartość)” pokazuje tylko ID, których konfiguracja nie zna. Zmień jedno ustawienie na panelu i zobacz, co się pojawi. Tak znalazły się `48`, `49` i `4B`. „Ramki pominięte (inna budowa)” i „Pominięta ramka” zgłaszają ramki o innym formacie niż opisany wyżej.
 
 ## Zawartość
 
@@ -152,6 +162,17 @@ Uwaga do `B2`: u mnie sterownik zaniża spalanie około dwukrotnie względem fak
 - `sniffer/` – podsłuch przez Wi-Fi dla ESP8266 (Arduino): `h115200` zrzut HEX, `d` dekoder
 - `dumps/` – prawdziwe zrzuty z magistrali
 - `tools/decode.py` – dekoder zrzutów z kontrolą CRC: `python tools/decode.py dumps/u3-hw-60s.txt`
+
+## Zmiany
+
+**2026-12-31**
+
+- Nowe rejestry `48`, `49` i `4B` (zabezpieczenie ślimaka) i ich encje.
+- „Ostatnia zmiana” pokazuje tylko nieznane ID, kilka naraz, najwyżej co 10 s. Wcześniej zmiany z tej samej chwili się nadpisywały.
+- Nowe encje: „Ramki pominięte (inna budowa)” i „Pominięta ramka”.
+- Encja „eLider B3” nazywa się teraz „Czas podawania B3”. Po aktualizacji sprawdź, czy nie używasz starej w automatyzacjach.
+
+**2026-12-22** – pierwsza wersja.
 
 ## Licencja
 
